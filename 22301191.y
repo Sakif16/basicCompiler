@@ -63,11 +63,44 @@ bool check_void(symbol_info *s)
 	return false;
 }
 
-// [Lab3] true if the operand is the constant 0 (like 0, 0.0, -0), used for the
+// [Lab3] true if the operand is the constant 0 (like 0, 0.0, -0, (0), -(0)), used for the
 // "second operand of modulus and division should not be 0" check (PDF Type Checking 4)
 bool is_zero_constant(symbol_info *s)
 {
 	string text = s->get_name();
+	// [Lab3] remove unary + / - signs and brackets around the whole operand, so (0) and -(0) are seen as 0
+	while (!text.empty())
+	{
+		if (text[0] == '+' || text[0] == '-')
+		{
+			text = text.substr(1); // [Lab3] a sign does not change whether the value is 0
+		}
+		else if (text[0] == '(' && text[text.length()-1] == ')')
+		{
+			// [Lab3] strip the brackets only if the first '(' matches the last ')', so "(a)+(0)" is not changed into "a)+(0"
+			int depth = 0;
+			int match = -1;
+			for (int i = 0; i < (int)text.length(); i++)
+			{
+				if (text[i] == '(') depth++;
+				else if (text[i] == ')') depth--;
+				if (depth == 0)
+				{
+					match = i;
+					break;
+				}
+			}
+			if (match != (int)text.length()-1)
+			{
+				break; // [Lab3] the brackets do not enclose the whole operand
+			}
+			text = text.substr(1, text.length()-2);
+		}
+		else
+		{
+			break;
+		}
+	}
 	if (text.empty())
 	{
 		return false;
@@ -75,6 +108,13 @@ bool is_zero_constant(symbol_info *s)
 	char *end;
 	double value = strtod(text.c_str(), &end);
 	return *end == '\0' && value == 0.0; // [Lab3] the whole text must be a number, so variable names never match
+}
+
+// [Lab3] true for integer types: int, and char (char is an integer type in C), used for the
+// "array index must be an integer", "modulus operands must be integers" and float-to-integer assignment checks
+bool is_integer_type(string t)
+{
+	return t == "int" || t == "char";
 }
 
 // [Lab3] result type of an arithmetic operation (+, -, *, /): float if any operand is float, otherwise int
@@ -555,6 +595,12 @@ variable : ID
 			$$->set_data_type(found->get_data_type());
 			$$->set_symbol_kind("array"); // [Lab3] remembered so a function call still reports this argument as a type mismatch, as in the sample
 		}
+		else if (found->get_symbol_kind() == "function")
+		{
+			// [Lab3] a function name used as a variable (no call): it is not a declared variable (PDF Uniqueness Checking 1)
+			report_error("variable is of function type : "+$1->get_name());
+			$$->set_data_type("error"); // [Lab3] so this one error is not reported again later in the expression
+		}
 		else
 		{
 			$$->set_data_type(found->get_data_type()); // [Lab3] the type of the variable, used for type checking
@@ -586,7 +632,7 @@ variable : ID
 		{
 			$$->set_data_type("error"); // [Lab3] void function call used as index; error reported by check_void
 		}
-		else if ($3->get_data_type() != "int")
+		else if (!is_integer_type($3->get_data_type())) // [Lab3] int or char index is allowed (char is an integer type)
 		{
 			report_error("array index is not of integer type : "+$1->get_name()); // [Lab3] PDF Type Checking 2
 			$$->set_data_type("error");
@@ -622,14 +668,17 @@ expression : logic_expression
 			{
 				$$->set_data_type("error"); // [Lab3] void function on the right side of "=" (PDF Type Checking 6)
 			}
-			else if ($1->get_data_type() == "int" && $3->get_data_type() == "float")
+			else if (is_integer_type($1->get_data_type()) && $3->get_data_type() == "float") // [Lab3] int or char variable (both integer types)
 			{
 				report_error("Warning: Assignment of float value into variable of integer type"); // [Lab3] PDF Type Conversion 1
 				$$->set_data_type("error");
 			}
-			else if ($1->get_data_type() != $3->get_data_type() && !($1->get_data_type() == "float" && $3->get_data_type() == "int"))
+			else if ($1->get_data_type() != $3->get_data_type()
+				&& !(is_integer_type($1->get_data_type()) && is_integer_type($3->get_data_type()))
+				&& !($1->get_data_type() == "float" && is_integer_type($3->get_data_type())))
 			{
-				// [Lab3] operands not consistent (PDF Type Checking 1); an int value going into a float variable is a normal conversion, so it is allowed
+				// [Lab3] operands not consistent (PDF Type Checking 1). Allowed: int and char into each other (both integer types),
+				// and an integer value into a float variable (a normal conversion)
 				report_error("Type mismatch in assignment");
 				$$->set_data_type("error");
 			}
@@ -741,7 +790,7 @@ term :	unary_expression
 			}
 			else if ($2->get_name() == "%")
 			{
-				if ($1->get_data_type() != "int" || $3->get_data_type() != "int")
+				if (!is_integer_type($1->get_data_type()) || !is_integer_type($3->get_data_type())) // [Lab3] int or char operands are integers
 				{
 					report_error("Non-Integer operand on modulus operator"); // [Lab3] both operands of % must be integers (PDF Type Checking 3)
 					$$->set_data_type("error");
@@ -753,7 +802,7 @@ term :	unary_expression
 				}
 				else
 				{
-					$$->set_data_type("int"); // [Lab3] int % int gives int
+					$$->set_data_type("int"); // [Lab3] integer % integer gives int
 				}
 			}
 			else if ($2->get_name() == "/" && is_zero_constant($3))
